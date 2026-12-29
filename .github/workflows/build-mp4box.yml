@@ -1,0 +1,103 @@
+name: Build MP4Box for Windows
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'   # every Monday, 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'GPAC branch or tag (e.g. master, v26.07.0)'
+        default: master
+  push:
+    branches: [ main ]
+    paths: [ '.github/workflows/build-mp4box.yml' ]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency: build-mp4box
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  GPAC_REF: ${{ inputs.ref || 'master' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      new: ${{ steps.ver.outputs.new }}
+    steps:
+      # GitHub pauses schedules in public repos after 60 days without activity
+      - name: Keep the schedule enabled
+        continue-on-error: true
+        run: gh api -X PUT "repos/$GH_REPO/actions/workflows/build-mp4box.yml/enable"
+
+      - name: Get GPAC source
+        run: git clone --branch "$GPAC_REF" https://github.com/gpac/gpac.git gpac
+
+      - name: Check whether this version is already released
+        id: ver
+        run: |
+          ver=$(sed -n 's/^#define GPAC_VERSION[[:space:]]*"\(.*\)".*/\1/p' gpac/include/gpac/version.h)
+          test -n "$ver"
+          tag="gpac-$ver-$(git -C gpac rev-parse --short=9 HEAD)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1; then new=false; else new=true; fi
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "$tag (new: $new)"
+
+      - name: Install cross-compiler
+        if: steps.ver.outputs.new == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 libz-mingw-w64-dev
+
+      - name: Build
+        if: steps.ver.outputs.new == 'true'
+        run: |
+          # GPAC includes some Windows headers in mixed case; Linux needs the exact name
+          mkdir -p shim
+          echo '#include <winsock2.h>' > shim/WinSock2.h
+          echo '#include <basetsd.h>' > shim/BaseTsd.h
+          shim=$PWD/shim
+          cd gpac
+          # io.h goes first, before GPAC redefines strncpy
+          ./configure --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
+            --static-bin --extra-cflags="-O2 -include io.h -I$shim"
+          make -j"$(nproc)"
+          x86_64-w64-mingw32-strip bin/gcc/MP4Box.exe -o ../MP4Box.exe
+
+      - uses: actions/upload-artifact@v4
+        if: steps.ver.outputs.new == 'true'
+        with:
+          name: MP4Box
+          path: MP4Box.exe
+
+  release:
+    needs: build
+    if: needs.build.outputs.new == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MP4Box
+
+      - name: Test on Windows
+        shell: bash
+        run: |
+          ./MP4Box.exe -version
+          printf '1\n00:00:00,500 --> 00:00:02,000\nhello\n' > s.srt
+          ./MP4Box.exe -add s.srt -new t.mp4
+          ./MP4Box.exe -info t.mp4
+          test -s t.mp4
+
+      - name: Publish release
+        shell: bash
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gh release create "$TAG" MP4Box.exe --target "$GITHUB_SHA" --title "MP4Box $TAG" \
+            --notes "Static 64-bit MP4Box.exe built from https://github.com/gpac/gpac (LGPL v2.1+)."
