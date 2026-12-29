@@ -1,20 +1,14 @@
 name: Build MP4Box for Windows
 
 on:
-  schedule:
-    - cron: '17 4 * * 1'   # every Monday, 04:17 UTC
   workflow_dispatch:
     inputs:
       ref:
         description: 'GPAC branch or tag (e.g. master, v26.07.0)'
         default: master
-  push:
-    branches: [ main ]
-    paths: [ '.github/workflows/build-mp4box.yml' ]
 
 permissions:
   contents: write
-  actions: write
 
 concurrency: build-mp4box
 
@@ -30,11 +24,6 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       new: ${{ steps.ver.outputs.new }}
     steps:
-      # GitHub pauses schedules in public repos after 60 days without activity
-      - name: Keep the schedule enabled
-        continue-on-error: true
-        run: gh api -X PUT "repos/$GH_REPO/actions/workflows/build-mp4box.yml/enable"
-
       - name: Get GPAC source
         run: git clone --branch "$GPAC_REF" https://github.com/gpac/gpac.git gpac
 
